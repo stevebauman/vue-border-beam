@@ -174,9 +174,15 @@ Both pulse types support all color variants, `strength`, `theme`, and breathe sp
 </template>
 ```
 
+## Dither
+
+Use `<BorderBeam look="dither">` to draw any of the five sizes as animated pixels with dust trails and pointer interaction. The canvas renderer loads on first use. The default look is `glow`.
+
+Dither accepts `size`, `theme`, `colorVariant`, `strength`, `duration`, `borderRadius`, and `active`. Set `mood="confused"` or `mood="frustrated"` to ease away from the default calm appearance, or pass a reading such as `:mood="{ mood: 'confused', reaction: 0.5 }"`. The package also exports `ditherPresets` keyed by size.
+
 ## Color variants
 
-Four color palettes are available:
+Eight color palettes are available:
 
 ```vue
 <template>

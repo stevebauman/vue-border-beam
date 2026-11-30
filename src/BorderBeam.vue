@@ -12,6 +12,7 @@ import {
 } from 'vue';
 import type { BorderBeamColorVariant, BorderBeamProps, BorderBeamSize, BorderBeamTheme } from './types';
 import { registerPulseInstance } from './pulseDriver';
+import type { DitherController } from './dither';
 import { generateBeamCSS, getPulseDriverConfig, sizePresets, sizeThemePresets } from './styles';
 
 defineOptions({
@@ -20,6 +21,7 @@ defineOptions({
 
 const props = withDefaults(defineProps<BorderBeamProps>(), {
   size: 'md',
+  look: 'glow',
   colorVariant: 'colorful',
   theme: 'dark',
   staticColors: false,
@@ -84,11 +86,14 @@ const generatedCss = computed(() => generateBeamCSS({
   hairlineOpacity: themeConfig.value.hairlineOpacity,
 }));
 
-const css = computed(() => props.css
+const isDither = computed(() => props.look === 'dither');
+const css = computed(() => isDither.value
+  ? `[data-beam="${id}"] { position: relative; isolation: isolate; border-radius: ${finalBorderRadius.value}px; overflow: ${props.size === 'pulse-outside' ? 'visible' : 'hidden'}; }`
+  : props.css
   ? `${generatedCss.value}\n${props.css.split('{id}').join(id)}`
   : generatedCss.value);
 
-const driverConfig = computed(() => isPulse.value
+const driverConfig = computed(() => isPulse.value && !isDither.value
   ? getPulseDriverConfig(
     props.size,
     resolvedTheme.value,
@@ -134,6 +139,47 @@ watch(() => [props.borderRadius, props.size], () => {
 });
 
 watch(() => driverConfig.value, registerPulse, { flush: 'post' });
+let dither: DitherController | undefined;
+const ditherConfig = computed(() => ({
+  size: props.size, theme: resolvedTheme.value, colorVariant: props.colorVariant,
+  strength: props.strength, duration: props.duration,
+}));
+const moodWeights = computed(() => {
+  const reading = props.mood;
+  const name = reading && typeof reading === 'object' ? reading.mood : reading;
+  const amount = reading && typeof reading === 'object' ? clamp(reading.reaction ?? 1, 0, 1) : 1;
+
+  return {
+    confused: name === 'confused' || name === 'lost' ? amount : 0,
+    frustrated: name === 'frustrated' ? amount : 0,
+  };
+});
+
+watch(() => isDither.value && props.active ? wrapper.value : null, async (host, _, onCleanup) => {
+  if (!host) return;
+  let cancelled = false;
+  let timer: ReturnType<typeof setTimeout>;
+  onCleanup(() => {
+    cancelled = true;
+    clearTimeout(timer);
+    dither?.destroy();
+    dither = undefined;
+  });
+  const { createDither } = await import('./dither');
+  if (cancelled) return;
+  dither = createDither(host, ditherConfig.value, moodWeights.value);
+  timer = setTimeout(() => emit('activate'), 600);
+}, { flush: 'post' });
+
+watch(ditherConfig, config => dither?.update(config));
+watch(moodWeights, weights => dither?.setMood(weights));
+watch([isDither, isFading], ([ditherLook, fading]) => {
+  if (ditherLook && fading) {
+    isFading.value = false;
+    isActive.value = props.active;
+    emit('deactivate');
+  }
+});
 watch([isActive, isFading, isVisible], registerPulse, { flush: 'post' });
 
 onMounted(() => {
@@ -326,6 +372,7 @@ function clamp(value: number, min: number, max: number): number {
     v-bind="rootAttrs"
     ref="wrapper"
     :data-beam="id"
+    :data-look="isDither ? 'dither' : undefined"
     :data-active="isActive && !isFading ? '' : undefined"
     :data-fading="isFading ? '' : undefined"
     :data-paused="isActive && !isFading && !isVisible ? '' : undefined"
@@ -334,6 +381,6 @@ function clamp(value: number, min: number, max: number): number {
     @animationend="handleAnimationEnd"
   >
     <slot />
-    <div data-beam-bloom />
+    <div v-if="!isDither" data-beam-bloom />
   </div>
 </template>

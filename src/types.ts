@@ -5,6 +5,10 @@ import type { HTMLAttributes } from 'vue';
  */
 export type BorderBeamSize = 'sm' | 'md' | 'line' | 'pulse-outside' | 'pulse-inner';
 
+export type BorderBeamLook = 'glow' | 'dither';
+export type BorderBeamMood = 'calm' | 'confused' | 'frustrated' | 'lost' | 'away' | null
+  | { mood: string | null; reaction?: number };
+
 /**
  * Theme mode for adapting beam colors to the background.
  */
@@ -51,6 +55,8 @@ export interface ThemeColors {
  */
 export interface BorderBeamProps extends /* @vue-ignore */ HTMLAttributes {
   size?: BorderBeamSize;
+  look?: BorderBeamLook;
+  mood?: BorderBeamMood;
   colorVariant?: BorderBeamColorVariant;
   theme?: BorderBeamTheme;
   staticColors?: boolean;
