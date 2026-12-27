@@ -26,6 +26,7 @@ const props = withDefaults(defineProps<BorderBeamProps>(), {
   theme: 'dark',
   staticColors: false,
   active: true,
+  done: false,
   glowSize: 1,
   hueRange: 30,
   strength: 1,
@@ -40,7 +41,9 @@ const emit = defineEmits<{
 const attrs = useAttrs();
 const wrapper = ref<HTMLDivElement | null>(null);
 const systemTheme = ref<'dark' | 'light'>('dark');
-const isActive = ref(props.active);
+const isDither = computed(() => props.look === 'dither');
+// Dither handles completion on the existing canvas so it can resume in place.
+const isActive = computed(() => props.active && (isDither.value || !props.done));
 const isFading = ref(false);
 const isVisible = ref(true);
 const detectedRadius = ref<number | null>(null);
@@ -86,9 +89,8 @@ const generatedCss = computed(() => generateBeamCSS({
   hairlineOpacity: themeConfig.value.hairlineOpacity,
 }));
 
-const isDither = computed(() => props.look === 'dither');
 const css = computed(() => isDither.value
-  ? `[data-beam="${id}"] { position: relative; isolation: isolate; border-radius: ${finalBorderRadius.value}px; overflow: ${props.size === 'pulse-outside' ? 'visible' : 'hidden'}; }`
+  ? `[data-beam="${id}"] { position: relative; isolation: isolate; border-radius: ${finalBorderRadius.value}px; overflow: ${props.size === 'pulse-outside' ? 'visible' : 'clip'}; overflow-clip-margin: border-box; }`
   : props.css
   ? `${generatedCss.value}\n${props.css.split('{id}').join(id)}`
   : generatedCss.value);
@@ -123,12 +125,18 @@ const rootAttrs = computed(() => {
   return rest;
 });
 
-watch(() => props.active, active => {
-  if (active && !isActive.value && !isFading.value) {
-    isActive.value = true;
-  } else if (!active && isActive.value && !isFading.value) {
-    isFading.value = true;
+watch([isActive, isDither], ([active, ditherLook], [wasActive, wasDither]) => {
+  if (active) {
+    isFading.value = false;
+    return;
   }
+
+  if (!wasActive && !isFading.value) return;
+
+  // Only an existing glow can finish a CSS fade-out.
+  const reducedPulse = isPulse.value && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  isFading.value = !wasDither && !ditherLook && !reducedPulse;
+  if (!isFading.value) emit('deactivate');
 });
 
 watch(() => [props.borderRadius, props.size], () => {
@@ -142,7 +150,7 @@ watch(() => driverConfig.value, registerPulse, { flush: 'post' });
 let dither: DitherController | undefined;
 const ditherConfig = computed(() => ({
   size: props.size, theme: resolvedTheme.value, colorVariant: props.colorVariant,
-  strength: props.strength, duration: props.duration,
+  strength: props.strength, duration: props.duration, done: props.done,
 }));
 const moodWeights = computed(() => {
   const reading = props.mood;
@@ -173,13 +181,6 @@ watch(() => isDither.value && props.active ? wrapper.value : null, async (host, 
 
 watch(ditherConfig, config => dither?.update(config));
 watch(moodWeights, weights => dither?.setMood(weights));
-watch([isDither, isFading], ([ditherLook, fading]) => {
-  if (ditherLook && fading) {
-    isFading.value = false;
-    isActive.value = props.active;
-    emit('deactivate');
-  }
-});
 watch([isActive, isFading, isVisible], registerPulse, { flush: 'post' });
 
 onMounted(() => {
@@ -329,8 +330,7 @@ function registerPulse(): void {
 }
 
 function handleAnimationEnd(event: AnimationEvent): void {
-  if (event.animationName.includes('fade-out')) {
-    isActive.value = false;
+  if (isFading.value && event.animationName.includes('fade-out')) {
     isFading.value = false;
     emit('deactivate');
   } else if (event.animationName.includes('fade-in')) {
@@ -373,9 +373,9 @@ function clamp(value: number, min: number, max: number): number {
     ref="wrapper"
     :data-beam="id"
     :data-look="isDither ? 'dither' : undefined"
-    :data-active="isActive && !isFading ? '' : undefined"
+    :data-active="isActive ? '' : undefined"
     :data-fading="isFading ? '' : undefined"
-    :data-paused="isActive && !isFading && !isVisible ? '' : undefined"
+    :data-paused="isActive && !isVisible ? '' : undefined"
     :class="attrs.class"
     :style="mergedStyle"
     @animationend="handleAnimationEnd"

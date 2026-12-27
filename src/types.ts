@@ -62,6 +62,8 @@ export interface BorderBeamProps extends /* @vue-ignore */ HTMLAttributes {
   staticColors?: boolean;
   duration?: number;
   active?: boolean;
+  /** Fade out when work finishes and resume when set back to false. */
+  done?: boolean;
   borderRadius?: number;
   brightness?: number;
   saturation?: number;

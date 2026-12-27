@@ -376,6 +376,15 @@ export const DEFAULTS = {
   dustAmount: 1,
   /** How far a drifting speck strays sideways, as a share of its drift. */
   dustScatter: 0.6,
+  /** Drift from the centre (1) or along the border's normal (0). */
+  dustRadial: 0,
+  /** A periodic ripple through the dust, measured in pixels. */
+  quake: 0,
+  quakeEvery: 3.2,
+  quakeSpeed: 40,
+  quakeWidth: 10,
+  /** Completion fade duration in seconds. */
+  doneFade: 0.5,
   /** A speck's size, × a pixel's. */
   dustSize: 0.8,
   /** Hue drift: degrees each side (rotate), or the seconds of one sway
@@ -389,7 +398,7 @@ export const DEFAULTS = {
 };
 
 /** The options layout() reads: changing one rebuilds the grid. */
-export const LAYOUT_KEYS = ['region', 'pad', 'offset', 'gap', 'pixelSize', 'depth', 'edgeWidth', 'track', 'palette', 'lean', 'theme'];
+export const LAYOUT_KEYS = ['region', 'pad', 'offset', 'gap', 'pixelSize', 'palette', 'lean', 'theme', 'depthMax', 'edgeWidthMax', 'trackMax'];
 /** The options the halo's CSS is built from. */
 const HALO_KEYS = ['haloBlur', 'haloSaturate'];
 
@@ -446,6 +455,8 @@ class BeamDither {
     this.visible = true;
     this.t = Math.random() * 20;
     this.fadeIn = 0;
+    this.done = false;
+    this.completionOpacity = 1;
 
     if (getComputedStyle(host).position === 'static') host.style.position = 'relative';
     const layer = document.createElement('div');
@@ -474,7 +485,7 @@ class BeamDither {
     this.cBy = new Float32Array(MAGNET_COUNT);
     this.mMoving = false;
     this.onPointer = (e) => {
-      if (!(this.o.magnet > 0) || e.type === 'pointerleave' || e.type === 'blur') {
+      if (this.layer.hidden || !(this.o.magnet > 0) || e.type === 'pointerleave' || e.type === 'blur') {
         this.pointer = null;
         return;
       }
@@ -498,8 +509,7 @@ class BeamDither {
   set(options) {
     const prev = this.o;
     this.o = { ...this.o, ...options };
-    // Only what the grid is built from needs a new layout; anything else
-    // (timing, light, dust) applies on the next frame and keeps the dust.
+    // Mood changes stay within the grid laid out for the widest preset.
     if (LAYOUT_KEYS.some((k) => prev[k] !== this.o[k])) this.layout();
     else if (HALO_KEYS.some((k) => prev[k] !== this.o[k])) this.styleHalo();
   }
@@ -532,6 +542,8 @@ class BeamDither {
    *  around the centre (for the conic window) and its base colour. */
   layout() {
     const o = this.o;
+    const prevCols = this.cols;
+    const prevRows = this.rows;
     const w = this.host.offsetWidth;
     const h = this.host.offsetHeight;
     if (!w || !h) return;
@@ -542,11 +554,18 @@ class BeamDither {
     const pad = outer ? o.pad + Math.max(0, o.offset || 0) : 0;
     const lw = w + pad * 2;
     const lh = h + pad * 2;
+    // The layer covers the element's border box (its size, w × h) plus the
+    // room: absolute insets are measured from inside the border, so they
+    // reach back out over it.
+    const bt = parseFloat(cs.borderTopWidth) || 0;
+    const br = parseFloat(cs.borderRightWidth) || 0;
+    const bb = parseFloat(cs.borderBottomWidth) || 0;
+    const bl = parseFloat(cs.borderLeftWidth) || 0;
     Object.assign(this.layer.style, {
       // Outside, the light sits under the element (its container must be a
       // stacking context, e.g. isolation: isolate); inside, over its face.
       zIndex: outer ? '-1' : '3',
-      inset: `${-pad}px`,
+      inset: `${-pad - bt}px ${-pad - br}px ${-pad - bb}px ${-pad - bl}px`,
       borderRadius: outer ? '0' : `${R}px`,
       overflow: outer ? 'visible' : 'hidden',
     });
@@ -590,12 +609,11 @@ class BeamDither {
     const y0 = (lh - rows * cell) / 2;
     Object.assign(this, { w, h, R, pad, lw, lh, cell, cols, rows, x0, y0 });
 
-    // The cells worth visiting: within the light's reach of the border.
-    const track = o.track > 0 ? Math.max(o.track, o.edgeWidth + 0.75) * cell : 0;
-    // Rotate: the deepest blob's lens reaches past the edge's own width
-    // (and past the track: its ghost grid stays in the track).
-    const lens = o.type === 'rotate' ? cell * Math.max(0.2, o.edgeWidth, track ? o.track - 0.75 : 0) * LENS_DEPTH : 0;
-    const reach = Math.max(o.depth, o.edgeWidth * cell, track, lens) + cell * 2;
+    const { edgeWidthMax = o.edgeWidth, trackMax = o.track, depthMax = o.depth } = o;
+    const track = trackMax > 0 ? Math.max(trackMax, edgeWidthMax + 0.75) * cell : 0;
+    // A rotating beam's lenses can extend beyond the track.
+    const lens = o.type === 'rotate' ? cell * Math.max(0.2, edgeWidthMax, trackMax - 0.75) * LENS_DEPTH : 0;
+    const reach = Math.max(depthMax, edgeWidthMax * cell, track, lens) + cell * 2;
     const idx = [];
     const cx = w / 2;
     const cy = h / 2;
@@ -627,7 +645,7 @@ class BeamDither {
     this.hasE = new Float32Array(n);
     this.bump = new Float32Array(n);
     this.bumpB = new Float32Array(n);
-    this.out = new Uint8Array(n);
+    this.borderDistance = new Float32Array(n);
     this.gk = new Uint8Array(n);
     const ringW = new Float32Array(RING.length);
     // Blob radii scaled to the element (as pulse-outside measures it), so the
@@ -684,10 +702,9 @@ class BeamDither {
           ? sd < reach && esd > clearOut && esd < pad - cell
           : -sd < reach && (gap > 0 ? esd < -clearIn : esd < cell * 0.4);
         if (!inReach) continue;
-        if (track && d > Math.max(track, lens)) continue;
         idx.push(m);
-        // Past the track: lit only by a lens, never part of the ghost grid.
-        this.out[m] = track && d > track ? 1 : 0;
+        // How far in (or out) from the border: the track is cut from it.
+        this.borderDistance[m] = d;
         // The cell's colour: every blob pulls on it, nearest hardest, as the
         // beam's blurs run its colours together; its presence is how far
         // inside a blob it sits.
@@ -741,20 +758,24 @@ class BeamDither {
       }
     }
     this.idx = Int32Array.from(idx);
-    this.dust = new Float32Array(n);
-    this.dustC = new Int32Array(n);
-    // The magnet's springs, per cell (offset and velocity, px), and last
-    // frame's lit cells, to catch the nearest from.
-    this.mx = new Float32Array(n);
-    this.my = new Float32Array(n);
-    this.mvx = new Float32Array(n);
-    this.mvy = new Float32Array(n);
+    // The same grid as before (a mood or a tweak relaid it): its dust and
+    // springs carry over, so nothing jumps.
+    if (prevCols !== cols || prevRows !== rows) {
+      this.dust = new Float32Array(n);
+      this.dustC = new Int32Array(n);
+      // The magnet's springs, per cell (offset and velocity, px).
+      this.mx = new Float32Array(n);
+      this.my = new Float32Array(n);
+      this.mvx = new Float32Array(n);
+      this.mvy = new Float32Array(n);
+      this.dustAny = false;
+      this.mMoving = false;
+    }
+    // Last frame's lit cells, to catch the nearest from.
     this.litM = new Int32Array(n);
     this.litX = new Float32Array(n);
     this.litY = new Float32Array(n);
     this.litN = 0;
-    this.mMoving = false;
-    this.dustAny = false;
     this.window = leanWindow(o.lean);
     this.frame(0);
   }
@@ -763,8 +784,18 @@ class BeamDither {
     const o = this.o;
     const { ctx, cell, cols, idx, sd, ed, nx, ny, ang, base, has, dpr } = this;
     if (!ctx || !idx) return;
+    // Fade from the current brightness so a quick restart stays smooth.
+    const target = this.done ? 0 : 1;
+    const tau = this.done ? o.doneFade / 3.3 : 0.22;
+    this.completionOpacity += (target - this.completionOpacity) * (1 - Math.exp(-dt / tau));
+    if (Math.abs(this.completionOpacity - target) < 0.002) this.completionOpacity = target;
+    if (this.done && !this.completionOpacity) {
+      this.hide();
+      return;
+    }
     this.t += dt * o.speed;
     this.fadeIn = Math.min(1, this.fadeIn + dt / 0.6);
+
     // Opacity on the pixels' canvas (and the halo's, below), not the layer,
     // so the halo still blends with the page.
     if (this.opacityNow !== o.opacity) {
@@ -827,7 +858,7 @@ class BeamDither {
     const win = this.window;
     const P = pulse ? this.breath(t) : null;
     const pal = PALETTES[o.palette] || PALETTES.colorful;
-    const fade = this.fadeIn * this.fadeIn * (3 - 2 * this.fadeIn);
+    const fade = this.fadeIn * this.fadeIn * (3 - 2 * this.fadeIn) * this.completionOpacity;
 
     const size = Math.max(1, cell * o.fill);
     const ghostSize = size * o.ghostSize;
@@ -836,6 +867,12 @@ class BeamDither {
     const LV = Math.max(2, Math.round(o.levels));
     const q = LV - 1;
     const edgeW = cell * Math.max(0.2, o.edgeWidth, o.track > 0 ? o.track - 0.75 : 0);
+    // The track's band this frame: cells past it and past the lenses show
+    // nothing; cells past it but within a lens show only the lens.
+    const trackNow = o.track > 0 ? Math.max(o.track, o.edgeWidth + 0.75) * cell : 0;
+    const lensNow = o.type === 'rotate' ? cell * Math.max(0.2, o.edgeWidth, trackNow ? o.track - 0.75 : 0) * LENS_DEPTH : 0;
+    const bandNow = trackNow ? Math.max(trackNow, lensNow) : Infinity;
+    const borderDistance = this.borderDistance;
     const falloff = Math.max(0.1, o.falloff);
     // Rotate: the beams, their direction, the window's and head's lengths.
     const beams = Math.max(1, Math.round(o.beams));
@@ -880,11 +917,22 @@ class BeamDither {
     // The magnet: the caught few, from last frame's lit pixels, then this
     // frame's list starts over.
     const mg = this.magnetBegin(dt, cell, x0, y0, cols, outer);
+    // Compute the wave once per frame. Only visible dust needs its displacement.
+    this.wave = null;
+    if (o.quake > 0 && !reducedMotion?.matches) {
+      const elapsed = t % o.quakeEvery;
+      this.wave = {
+        front: o.quakeSpeed * elapsed - o.quakeWidth,
+        intensity: Math.exp(-elapsed / (o.quakeEvery * 0.55)),
+      };
+    }
     let moving = false;
     this.litN = 0;
 
     for (let j = 0; j < idx.length; j++) {
       const m = idx[j];
+      if (borderDistance[m] > bandNow) continue;
+      const outsideTrack = trackNow > 0 && borderDistance[m] > trackNow;
       if (mosaic) lobeW.fill(0);
       const c = m % cols;
       const r = (m / cols) | 0;
@@ -1103,7 +1151,7 @@ class BeamDither {
       if (!on) {
         // Dust shows where the light has gone, in place of the faint grid.
         const dusted = this.dustDraw(m, c, r, x, y, s, dustSize, drift, vv);
-        ghost = !mosaic && !dusted && !this.out[m] && !(o.ghost === 'off' || (o.ghost === 'near' && vv < 0.06));
+        ghost = !mosaic && !dusted && !outsideTrack && !(o.ghost === 'off' || (o.ghost === 'near' && vv < 0.06));
         if (!ghost && !leave) continue;
       }
       // The colour through the filter chain, whitened at the head and where
@@ -1173,7 +1221,7 @@ class BeamDither {
     const gw = this.haloCanvas.width;
     const gh = this.haloCanvas.height;
     hc.clearRect(0, 0, gw, gh);
-    this.haloCanvas.style.opacity = String(Math.min(1, o.halo) * Math.min(1, o.strength) * clamp01(o.opacity) * (dark ? 1 : 0.55));
+    this.haloCanvas.style.opacity = String(Math.min(1, o.halo) * Math.min(1, o.strength) * clamp01(o.opacity) * (dark ? 1 : 0.55) * this.completionOpacity);
     if (o.halo > 0) {
       hc.imageSmoothingEnabled = true;
       hc.imageSmoothingQuality = 'high';
@@ -1186,6 +1234,26 @@ class BeamDither {
         hc.globalAlpha = 1;
       }
     }
+  }
+
+  hide() {
+    this.layer.hidden = true;
+    instances.delete(this);
+  }
+
+  setDone(done) {
+    this.done = done;
+    if (done) {
+      if (!this.fadeIn) {
+        this.completionOpacity = 0;
+        this.hide();
+      }
+      return;
+    }
+
+    this.layer.hidden = false;
+    instances.add(this);
+    startLoop();
   }
 
   /** Before a frame: pick the caught few (last frame's lit pixels whose
@@ -1382,17 +1450,26 @@ class BeamDither {
     const amount = Math.max(0.2, this.o.dustAmount);
     const th = (0.22 + 0.78 * hash(c + 17, r + 31)) / (0.6 + 0.4 * amount);
     if (d < th) return false;
-    const a = Math.min(1, (d - th) * 5) * Math.min(1, 0.85 + 0.07 * amount);
+    let alpha = Math.min(1, (d - th) * 5) * Math.min(1, 0.85 + 0.07 * amount);
     const rgb = this.dustC[m];
     let px = x;
     let py = y;
+    let dx = this.nx[m];
+    let dy = this.ny[m];
+    if (this.o.dustRadial) {
+      dx = x - this.pad - this.w / 2;
+      dy = y - this.pad - this.h / 2;
+      const length = Math.hypot(dx, dy) || 1;
+      dx /= length;
+      dy /= length;
+    }
     if (drift) {
       const cell = this.cell;
       // Each speck drifts its own way: a little more or less, a little askew.
       const k = drift * (1 - d) * (0.6 + 0.8 * hash(c + 5, r + 9));
       const sc = this.o.dustScatter;
-      const tx = this.nx[m] * k + (hash(c, r + 3) - 0.5) * Math.abs(k) * sc;
-      const ty = this.ny[m] * k + (hash(c + 3, r) - 0.5) * Math.abs(k) * sc;
+      const tx = dx * k + (hash(c, r + 3) - 0.5) * Math.abs(k) * sc;
+      const ty = dy * k + (hash(c + 3, r) - 0.5) * Math.abs(k) * sc;
       px += Math.round(tx / cell) * cell;
       py += Math.round(ty / cell) * cell;
       // Inner dust stays inside; outer dust never falls onto the element.
@@ -1413,8 +1490,16 @@ class BeamDither {
     this.pushLit(m, px, py);
     px += this.cox || 0;
     py += this.coy || 0;
+    if (this.wave) {
+      const distance = (s - this.wave.front) / this.o.quakeWidth;
+      const intensity = Math.exp(-distance * distance) * this.wave.intensity;
+      const push = this.o.quake * intensity * Math.sin(distance * 2.4);
+      px += dx * push;
+      py += dy * push;
+      alpha = Math.min(1, alpha * (1 + 0.5 * intensity));
+    }
     const ctx = this.ctx;
-    ctx.fillStyle = `rgba(${(rgb >> 16) & 255},${(rgb >> 8) & 255},${rgb & 255},${a.toFixed(3)})`;
+    ctx.fillStyle = `rgba(${(rgb >> 16) & 255},${(rgb >> 8) & 255},${rgb & 255},${(alpha * this.completionOpacity).toFixed(3)})`;
     if (this.o.shape === 'round') {
       ctx.beginPath();
       ctx.arc(px, py, size / 2, 0, TAU);
