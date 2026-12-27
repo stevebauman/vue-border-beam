@@ -11,6 +11,7 @@ export interface DitherConfig {
   strength: number;
   /** Seconds per turn, sweep or breath; the type's tuned value when omitted. */
   duration?: number;
+  done: boolean;
 }
 
 /** How far each mood's look is in, 0..1 each (calm is the rest). */
@@ -22,12 +23,13 @@ export interface MoodWeights {
 interface Instance {
   o: DitherOptions;
   set(options: DitherOptions): void;
+  setDone(done: boolean): void;
   destroy(): void;
 }
 
 const MOODS: DitherMood[] = ['calm', 'confused', 'frustrated'];
-/** A mood switch eases in over about half a second; the model's reading eases on its own. */
-const EASE_S = 0.18;
+// Ease most of the way to the next mood in about a second.
+const EASE_S = 0.4;
 
 /** Each mood's look for a config: the type's tuned look, with the beam's own props over it. */
 function looksFor(c: DitherConfig): Record<DitherMood, DitherOptions> {
@@ -71,6 +73,11 @@ function mix(looks: Record<DitherMood, DitherOptions>, w: MoodWeights): DitherOp
       out[k] = wf >= 0.5 ? c : wc >= 0.5 ? b : a;
     }
   });
+  // The grid is laid out for the furthest any look reaches, so the reach
+  // eases between moods without laying it out again.
+  for (const k of ['depth', 'edgeWidth', 'track']) {
+    out[`${k}Max`] = Math.max(Number(calm[k]) || 0, Number(confused[k]) || 0, Number(frustrated[k]) || 0);
+  }
   return out;
 }
 
@@ -86,6 +93,7 @@ export function createDither(host: HTMLElement, config: DitherConfig, mood: Mood
   const inst = beamDither(host, applied) as unknown as Instance;
   let raf = 0;
   let last = 0;
+  if (config.done) inst.setDone(true);
 
   const apply = () => {
     const next = mix(looks, w);
@@ -122,6 +130,7 @@ export function createDither(host: HTMLElement, config: DitherConfig, mood: Mood
   return {
     /** New props: rebuilds the looks and applies them. */
     update(next: DitherConfig) {
+      if (next.done !== config.done) inst.setDone(next.done);
       config = next;
       looks = looksFor(config);
       apply();

@@ -186,6 +186,35 @@ describe('BorderBeam', () => {
     expect(wrapper.emitted('animationEnd')).toHaveLength(2);
   });
 
+  it('fades out a completed glow and resumes only while active', async () => {
+    const beam = mount(BorderBeam, { props: { done: true } });
+    expect(beam.attributes('data-active')).toBeUndefined();
+    expect(beam.attributes('data-fading')).toBeUndefined();
+
+    await beam.setProps({ done: false });
+    expect(beam.attributes('data-active')).toBe('');
+
+    await beam.setProps({ done: true });
+    expect(beam.attributes('data-fading')).toBe('');
+    beam.element.dispatchEvent(animationEnd('beam-fade-out-test'));
+    expect(beam.emitted('deactivate')).toHaveLength(1);
+
+    await beam.setProps({ active: false, done: false });
+    expect(beam.attributes('data-active')).toBeUndefined();
+    beam.unmount();
+  });
+
+  it('can restart a glow before its completion fade ends', async () => {
+    const beam = mount(BorderBeam);
+    await beam.setProps({ done: true });
+    await beam.setProps({ done: false });
+
+    expect(beam.attributes('data-active')).toBe('');
+    expect(beam.attributes('data-fading')).toBeUndefined();
+    expect(beam.emitted('deactivate')).toBeUndefined();
+    beam.unmount();
+  });
+
   it('registers pulse instances while active', () => {
     mount(BorderBeam, {
       props: {

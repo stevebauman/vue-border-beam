@@ -178,7 +178,7 @@ Both pulse types support all color variants, `strength`, `theme`, and breathe sp
 
 Use `<BorderBeam look="dither">` to draw any of the five sizes as animated pixels with dust trails and pointer interaction. The canvas renderer loads on first use. The default look is `glow`.
 
-Dither accepts `size`, `theme`, `colorVariant`, `strength`, `duration`, `borderRadius`, and `active`. Set `mood="confused"` or `mood="frustrated"` to ease away from the default calm appearance, or pass a reading such as `:mood="{ mood: 'confused', reaction: 0.5 }"`. The package also exports `ditherPresets` keyed by size.
+Dither accepts `size`, `theme`, `colorVariant`, `strength`, `duration`, `borderRadius`, `active`, and `done`. Set `mood="confused"` or `mood="frustrated"` to ease between presets, or pass a reading such as `:mood="{ mood: 'confused', reaction: 0.5 }"`. The `md` preset uses the same appearance for calm and confused. The package also exports `ditherPresets` keyed by size.
 
 ## Color variants
 
@@ -292,6 +292,18 @@ const active = ref(true);
 </template>
 ```
 
+## Completing a task
+
+Bind `done` to the state of your task. The beam fades out when the task finishes and returns when you set `done` back to `false`.
+
+```vue
+<BorderBeam look="dither" :done="upload.progress === 100">
+  <UploadCard :upload="upload" />
+</BorderBeam>
+```
+
+With `look="dither"`, the canvas stops drawing after the fade and stays mounted for the next task. Set `active` to `false` to remove the canvas entirely.
+
 ## Custom CSS
 
 Use the `css` prop to append rules after the generated beam styles. Every `{id}` placeholder is replaced with that instance's ID, allowing overrides to target a single beam:
@@ -317,6 +329,7 @@ The placeholder also works in custom keyframe names. Overrides update when the p
 | `strength` | `number` | `1` | Effect opacity from `0` to `1` |
 | `duration` | `number` | preset-based | Animation cycle duration in seconds |
 | `active` | `boolean` | `true` | Whether the beam is active |
+| `done` | `boolean` | `false` | Fade out when the task finishes and resume when cleared while active |
 | `borderRadius` | `number` | auto-detected | Border radius in pixels |
 | `brightness` | `number` | preset-based | Glow brightness multiplier |
 | `saturation` | `number` | preset-based | Glow saturation multiplier |
